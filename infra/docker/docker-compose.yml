@@ -1,0 +1,64 @@
+version: '3.9'
+
+services:
+  # ─── PostgreSQL ─────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: styleai-postgres
+    environment:
+      POSTGRES_DB: styleai
+      POSTGRES_USER: styleai
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-styleai_dev}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U styleai"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ─── Redis (Bull queues + cache) ─────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: styleai-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  # ─── Backend API ─────────────────────────────────────────────────────────────
+  backend:
+    build:
+      context: ../../backend
+      dockerfile: Dockerfile
+    container_name: styleai-backend
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: postgresql://styleai:${POSTGRES_PASSWORD:-styleai_dev}@postgres:5432/styleai
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      CLAUDE_MODEL: claude-sonnet-4-6
+      PORT: 3000
+    ports:
+      - "3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ../../backend/src:/app/src
+    command: npm run dev
+
+volumes:
+  postgres_data:
+  redis_data:

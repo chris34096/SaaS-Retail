@@ -1,0 +1,480 @@
+// StyleAI - Prisma Schema
+// Full data model for AI-powered retail SaaS
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────
+// STORES & TENANTS (multi-tenant SaaS)
+// ─────────────────────────────────────────────
+
+model Store {
+  id            String   @id @default(uuid())
+  name          String
+  slug          String   @unique
+  logoUrl       String?
+  address       String?
+  city          String?
+  country       String   @default("FR")
+  timezone      String   @default("Europe/Paris")
+  currency      String   @default("EUR")
+  subscriptionPlan SubscriptionPlan @default(STARTER)
+  subscriptionStatus SubscriptionStatus @default(ACTIVE)
+  apiKey        String   @unique @default(uuid())
+  settings      Json     @default("{}")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  zones         StoreZone[]
+  products      Product[]
+  staff         StaffMember[]
+  customers     Customer[]
+  outfits       Outfit[]
+  scans         ScanEvent[]
+  purchases     Purchase[]
+  surveys       Survey[]
+  analyticsSnapshots AnalyticsSnapshot[]
+
+  @@index([slug])
+  @@index([apiKey])
+}
+
+model StoreZone {
+  id       String  @id @default(uuid())
+  storeId  String
+  name     String  // "Rayon Femme - Niveau 1", "Accessoires"
+  floor    Int     @default(0)
+  mapData  Json?   // GeoJSON or custom coordinates for in-store map
+  store    Store   @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  products Product[]
+
+  @@index([storeId])
+}
+
+// ─────────────────────────────────────────────
+// INVENTORY & PRODUCTS
+// ─────────────────────────────────────────────
+
+model Product {
+  id            String   @id @default(uuid())
+  storeId       String
+  zoneId        String?
+  sku           String
+  barcode       String?  // EAN-13 / QR code value
+  name          String
+  brand         String?
+  description   String?
+  category      ProductCategory
+  subcategory   String?
+  gender        Gender   @default(UNISEX)
+  colors        String[] // ["navy", "white"]
+  sizes         String[] // ["XS","S","M","L","XL"]
+  price         Float
+  salePrice     Float?
+  currency      String   @default("EUR")
+  imageUrls     String[]
+  thumbnailUrl  String?
+  tags          String[] // ["casual", "summer", "linen"]
+  styleAttributes Json   @default("{}") // {"fit":"slim","neckline":"v-neck","length":"midi"}
+  stockBySize   Json     @default("{}") // {"S": 3, "M": 5, "L": 0}
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  store         Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  zone          StoreZone? @relation(fields: [zoneId], references: [id])
+  outfitItems   OutfitItem[]
+  scans         ScanEvent[]
+  purchaseItems PurchaseItem[]
+
+  @@unique([storeId, sku])
+  @@index([storeId])
+  @@index([barcode])
+  @@index([category])
+}
+
+// ─────────────────────────────────────────────
+// CUSTOMERS & PROFILES
+// ─────────────────────────────────────────────
+
+model Customer {
+  id              String   @id @default(uuid())
+  storeId         String
+  email           String?
+  phone           String?
+  hashedPassword  String?
+  firstName       String?
+  lastName        String?
+  avatarUrl       String?
+  birthYear       Int?
+  gender          Gender?
+  preferredLang   String   @default("fr")
+  consentMarketing Boolean @default(false)
+  consentAnalytics Boolean @default(true)
+  isAnonymous     Boolean  @default(false) // anonymous scanning session
+  deviceId        String?  // for anonymous tracking
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  // Relations
+  store           Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  styleProfile    StyleProfile?
+  savedOutfits    SavedOutfit[]
+  scans           ScanEvent[]
+  purchases       Purchase[]
+  votes           Vote[]
+  surveyResponses SurveyResponse[]
+  sessions        CustomerSession[]
+
+  @@unique([storeId, email])
+  @@index([storeId])
+  @@index([deviceId])
+}
+
+model CustomerSession {
+  id          String   @id @default(uuid())
+  customerId  String
+  token       String   @unique
+  deviceType  String?  // "ios" | "android"
+  appVersion  String?
+  expiresAt   DateTime
+  createdAt   DateTime @default(now())
+  customer    Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([token])
+  @@index([customerId])
+}
+
+// ─────────────────────────────────────────────
+// AI STYLE PROFILE (coeur de la valeur client)
+// ─────────────────────────────────────────────
+
+model StyleProfile {
+  id                String   @id @default(uuid())
+  customerId        String   @unique
+
+  // Couleurs dominantes pondérées
+  dominantColors    Json     @default("[]") // [{color:"navy",weight:0.8},{color:"white",weight:0.6}]
+
+  // Types de coupes / silhouettes
+  preferredFits     Json     @default("[]") // ["slim","relaxed","oversized"]
+
+  // Catégories de vêtements préférées
+  categoryWeights   Json     @default("{}") // {"tops":0.9,"bottoms":0.7,"dresses":0.3}
+
+  // Marques préférées (par score d'interaction)
+  brandAffinities   Json     @default("[]") // [{brand:"Zara",score:0.85}]
+
+  // Budget habituel
+  priceRangeLow     Float?
+  priceRangeHigh    Float?
+
+  // Styles / esthétiques détectés
+  stylePersonas     Json     @default("[]") // ["casual-chic","minimalist","boho"]
+
+  // Saisonnalité et fréquence
+  purchaseFrequency Float?   // achats / mois estimés
+  seasonalPattern   Json     @default("{}") // {spring:0.3, summer:0.5, fall:0.15, winter:0.05}
+
+  // Données de confiance du profil
+  confidenceScore   Float    @default(0.0) // 0-1, monte avec les interactions
+  totalInteractions Int      @default(0)
+  lastUpdated       DateTime @default(now())
+
+  // Embedding vectoriel pour similarité (phase 2 : recommandations cross-users)
+  embeddingVector   Float[]  @default([])
+
+  customer          Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+}
+
+// ─────────────────────────────────────────────
+// OUTFITS / COMBINAISONS IA
+// ─────────────────────────────────────────────
+
+model Outfit {
+  id              String   @id @default(uuid())
+  storeId         String
+  name            String?
+  description     String?
+  aiPromptUsed    String?  // prompt envoyé à l'IA (debug/audit)
+  aiModel         String?  // "claude-sonnet-4-6"
+  aiRationale     String?  // explication IA du style choisi
+  triggerProductId String? // produit qui a déclenché la suggestion
+  occasion        String?  // "casual", "work", "evening", "sport"
+  season          String?  // "spring", "summer", "fall", "winter"
+  totalPrice      Float?
+  thumbnailUrl    String?  // image composite générée
+  isAiGenerated   Boolean  @default(true)
+  isFeatured      Boolean  @default(false)
+  voteScore       Int      @default(0)
+  saveCount       Int      @default(0)
+  viewCount       Int      @default(0)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  // Relations
+  store           Store        @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  items           OutfitItem[]
+  savedBy         SavedOutfit[]
+  votes           Vote[]
+
+  @@index([storeId])
+  @@index([triggerProductId])
+}
+
+model OutfitItem {
+  id        String  @id @default(uuid())
+  outfitId  String
+  productId String
+  role      OutfitRole // HERO, TOP, BOTTOM, SHOES, ACCESSORY, BAG, OUTERWEAR
+  sizeRecommended String?
+  outfit    Outfit  @relation(fields: [outfitId], references: [id], onDelete: Cascade)
+  product   Product @relation(fields: [productId], references: [id])
+
+  @@unique([outfitId, productId])
+}
+
+model SavedOutfit {
+  id         String   @id @default(uuid())
+  customerId String
+  outfitId   String
+  notes      String?
+  savedAt    DateTime @default(now())
+  customer   Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  outfit     Outfit   @relation(fields: [outfitId], references: [id], onDelete: Cascade)
+
+  @@unique([customerId, outfitId])
+  @@index([customerId])
+}
+
+// ─────────────────────────────────────────────
+// VOTES (preuve sociale)
+// ─────────────────────────────────────────────
+
+model Vote {
+  id         String    @id @default(uuid())
+  customerId String
+  outfitId   String
+  value      VoteValue // UP, DOWN
+  createdAt  DateTime  @default(now())
+  customer   Customer  @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  outfit     Outfit    @relation(fields: [outfitId], references: [id], onDelete: Cascade)
+
+  @@unique([customerId, outfitId])
+  @@index([outfitId])
+}
+
+// ─────────────────────────────────────────────
+// DONNÉES COMPORTEMENTALES
+// ─────────────────────────────────────────────
+
+model ScanEvent {
+  id          String   @id @default(uuid())
+  storeId     String
+  customerId  String?  // null si anonyme
+  productId   String
+  sessionId   String?  // regroupe les scans d'une visite
+  scanType    ScanType @default(BARCODE)
+  dwellTimeMs Int?     // temps passé sur la fiche produit (ms)
+  outfitGeneratedId String? // outfit IA créé suite au scan
+  createdAt   DateTime @default(now())
+
+  store       Store    @relation(fields: [storeId], references: [id])
+  customer    Customer? @relation(fields: [customerId], references: [id])
+  product     Product  @relation(fields: [productId], references: [id])
+
+  @@index([storeId, createdAt])
+  @@index([customerId])
+  @@index([productId])
+}
+
+model Purchase {
+  id            String   @id @default(uuid())
+  storeId       String
+  customerId    String?
+  receiptNumber String?
+  totalAmount   Float
+  currency      String   @default("EUR")
+  purchasedAt   DateTime
+  channel       PurchaseChannel @default(IN_STORE)
+  receiptData   Json?    // données brutes du ticket
+  createdAt     DateTime @default(now())
+
+  store         Store         @relation(fields: [storeId], references: [id])
+  customer      Customer?     @relation(fields: [customerId], references: [id])
+  items         PurchaseItem[]
+
+  @@index([storeId, purchasedAt])
+  @@index([customerId])
+}
+
+model PurchaseItem {
+  id          String   @id @default(uuid())
+  purchaseId  String
+  productId   String?  // null si produit inconnu (ticket externe)
+  productSku  String?
+  productName String
+  quantity    Int      @default(1)
+  unitPrice   Float
+  sizeChosen  String?
+  purchase    Purchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  product     Product? @relation(fields: [productId], references: [id])
+}
+
+// ─────────────────────────────────────────────
+// MICRO-SONDAGES
+// ─────────────────────────────────────────────
+
+model Survey {
+  id        String         @id @default(uuid())
+  storeId   String
+  trigger   SurveyTrigger  // AFTER_SCAN_NO_PURCHASE, AFTER_BROWSE, CART_ABANDON
+  question  String
+  options   Json           // [{id:"price", label:"Prix trop élevé"}, ...]
+  isActive  Boolean        @default(true)
+  createdAt DateTime       @default(now())
+
+  store     Store          @relation(fields: [storeId], references: [id])
+  responses SurveyResponse[]
+
+  @@index([storeId, trigger])
+}
+
+model SurveyResponse {
+  id          String   @id @default(uuid())
+  surveyId    String
+  customerId  String?
+  productId   String?  // produit concerné par l'abandon
+  selectedOption String
+  freeText    String?
+  respondedAt DateTime @default(now())
+
+  survey      Survey   @relation(fields: [surveyId], references: [id])
+  customer    Customer? @relation(fields: [customerId], references: [id])
+}
+
+// ─────────────────────────────────────────────
+// ANALYTICS AGRÉGÉES (snapshots pour dashboards)
+// ─────────────────────────────────────────────
+
+model AnalyticsSnapshot {
+  id          String   @id @default(uuid())
+  storeId     String
+  date        DateTime // date du snapshot (jour)
+  metrics     Json     // {totalScans, uniqueVisitors, outfitsGenerated, saveRate, voteRatio, ...}
+  topProducts Json     @default("[]")
+  topOutfits  Json     @default("[]")
+  abandonReasons Json  @default("{}")
+  createdAt   DateTime @default(now())
+
+  store       Store    @relation(fields: [storeId], references: [id])
+
+  @@unique([storeId, date])
+  @@index([storeId, date])
+}
+
+// ─────────────────────────────────────────────
+// STAFF
+// ─────────────────────────────────────────────
+
+model StaffMember {
+  id             String    @id @default(uuid())
+  storeId        String
+  email          String
+  hashedPassword String
+  role           StaffRole @default(STAFF)
+  firstName      String?
+  lastName       String?
+  isActive       Boolean   @default(true)
+  createdAt      DateTime  @default(now())
+
+  store          Store     @relation(fields: [storeId], references: [id])
+
+  @@unique([storeId, email])
+}
+
+// ─────────────────────────────────────────────
+// ENUMS
+// ─────────────────────────────────────────────
+
+enum SubscriptionPlan {
+  STARTER    // 1 magasin, 500 scans/mois
+  GROWTH     // 3 magasins, 5000 scans/mois
+  ENTERPRISE // illimité, API custom
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  TRIALING
+  PAST_DUE
+  CANCELLED
+}
+
+enum Gender {
+  MALE
+  FEMALE
+  UNISEX
+}
+
+enum ProductCategory {
+  TOPS
+  BOTTOMS
+  DRESSES
+  OUTERWEAR
+  SHOES
+  BAGS
+  ACCESSORIES
+  SPORTSWEAR
+  UNDERWEAR
+  SWIMWEAR
+}
+
+enum OutfitRole {
+  HERO        // pièce principale (celle scannée)
+  TOP
+  BOTTOM
+  DRESS
+  OUTERWEAR
+  SHOES
+  BAG
+  ACCESSORY
+}
+
+enum VoteValue {
+  UP
+  DOWN
+}
+
+enum ScanType {
+  BARCODE
+  QR_CODE
+  IMAGE_RECOGNITION // phase 2
+}
+
+enum PurchaseChannel {
+  IN_STORE
+  APP
+  ONLINE
+}
+
+enum SurveyTrigger {
+  AFTER_SCAN_NO_PURCHASE
+  AFTER_OUTFIT_VIEW
+  AFTER_SAVE_NO_PURCHASE
+  PERIODIC
+}
+
+enum StaffRole {
+  OWNER
+  MANAGER
+  STAFF
+  ANALYST
+}
